@@ -116,7 +116,7 @@ class Rclone:
             filters.writelines(f"{pattern}\n" for pattern in excludes)
             filters.flush()
             args = ["copy", src_fs, _local_fs(dst), "--exclude-from", filters.name]
-            args += ["--create-empty-src-dirs", "--modify-window", "2s"]
+            args += ["--modify-window", "2s"]
             args += ["--transfers", "8", "--checkers", "16"]
             if sys.stdout.isatty():
                 args.append("--progress")
