@@ -3,6 +3,8 @@
 Copia carpetas de Google Drive a un disco externo, reanuda si se corta y verifica que no falte nada.
 Usa [rclone](https://rclone.org) con acceso de **solo lectura**: no puede modificar tu Drive.
 
+[Privacy Policy](privacy.md)
+
 ## Instalación
 
 Hace falta Linux y [uv](https://docs.astral.sh/uv/).
