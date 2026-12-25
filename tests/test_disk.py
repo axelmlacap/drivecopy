@@ -75,8 +75,10 @@ def test_mount_path_that_rclone_would_rewrite(monkeypatch, tmp_path, label):
         find_disk("1234-ABCD")
 
 
-def test_real_lsblk_output_is_understood():
-    assert all(found.uuid for found in external_disks())
+def test_real_lsblk_nests_partitions_in_their_disk():
+    """Only the disk says it is USB, so a flat list would hide every external partition."""
+    devices = disk._block_devices()
+    assert any(device.get("children") for device in devices)
 
 
 def test_space_rounds_up_to_cluster():

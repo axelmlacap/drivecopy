@@ -67,7 +67,7 @@ def space_needed(files: Iterable[PlannedFile], cluster: int) -> int:
 
 
 def _block_devices() -> list[dict]:
-    command = ["lsblk", "--json", "--output", "UUID,FSTYPE,LABEL,TRAN,MOUNTPOINTS"]
+    command = ["lsblk", "--json", "--output", "NAME,UUID,FSTYPE,LABEL,TRAN,MOUNTPOINTS"]
     output = subprocess.run(command, capture_output=True, text=True, check=True).stdout
     return json.loads(output)["blockdevices"]
 

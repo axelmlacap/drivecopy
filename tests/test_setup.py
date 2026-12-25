@@ -158,3 +158,14 @@ def test_setup_without_a_disk_keeps_the_authorization(ready, monkeypatch):
     assert result.exit_code == 1
     assert "disco" in result.output
     assert read_credentials(ready / "rclone.conf") == (CLIENT_ID, SECRET)
+
+
+def test_download_identifies_itself(monkeypatch):
+    """The rclone site answers 403 to Python's default user agent."""
+
+    def urlopen(request, timeout):
+        assert request.get_header("User-agent", "").startswith("drivecopy")
+        return io.BytesIO(b"zip")
+
+    monkeypatch.setattr(setup.urllib.request, "urlopen", urlopen)
+    assert setup._fetch("https://example.com/x.zip") == b"zip"

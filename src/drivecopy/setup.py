@@ -86,8 +86,10 @@ def authorize(binary: Path, config: Path) -> None:
 
 
 def _fetch(url: str) -> bytes:
+    # The rclone site rejects Python's default user agent.
+    request = urllib.request.Request(url, headers={"User-Agent": "drivecopy"})
     try:
-        with urllib.request.urlopen(url, timeout=60) as response:
+        with urllib.request.urlopen(request, timeout=60) as response:
             return response.read()
     except (urllib.error.URLError, TimeoutError) as error:
         raise DrivecopyError(f"No pude descargar rclone: {error}") from None
