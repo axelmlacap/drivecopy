@@ -18,19 +18,33 @@ RETRY_DELAYS = (30, 60, 120, 240)
 _BLOCKED = {
     "cannotDownloadFile": "su dueño deshabilitó la descarga",
     "cannotExportFile": "su dueño deshabilitó la descarga",
+    "forbidden to download": "su dueño deshabilitó la descarga",
     "insufficientFilePermissions": "no tenés permiso para bajarlo",
     "cannotDownloadAbusiveFile": "Google lo marcó como malware o spam",
     "exportSizeLimitExceeded": "es demasiado grande para que Google lo exporte",
 }
 _BLOCKED_CODE = re.compile("|".join(_BLOCKED))
+# Google gives no reason when it refuses to export a document. It can also be a passing limit.
+_EXPORT_REFUSED = "HTTP response code 403"
+_OVER_QUOTA = "downloadQuotaExceeded"
 
 
 class Copier(Protocol):
     def ls_local(self, path: Path, *, hashes: bool = False) -> list[Entry]: ...
 
-    def copy_tree(self, src_fs: str, dst: Path, excludes: Sequence[str], log: Path) -> CopyRun: ...
+    def copy_tree(
+        self,
+        src_fs: str,
+        dst: Path,
+        excludes: Sequence[str],
+        log: Path,
+        *,
+        watch: Callable[[], None],
+    ) -> CopyRun: ...
 
-    def copy_id(self, drive_id: str, dst_file: Path, log: Path) -> CopyRun: ...
+    def copy_id(
+        self, drive_id: str, dst_file: Path, log: Path, *, watch: Callable[[], None]
+    ) -> CopyRun: ...
 
 
 @dataclass(frozen=True)
@@ -80,18 +94,33 @@ def download(
     already = len(files) - len(pending)
     reasons: dict[str, str] = {}
     blocked: dict[str, str] = {}
+    refused: set[str] = set()
 
     for delay in (*RETRY_DELAYS, None):
         if not pending:
             break
         reasons, fatal = _attempt(drive, plan, pending, root, log, check_disk)
         pending = compare(files, drive.ls_local(root)).pending
+        refused_before = refused
+        refused = {
+            file.path
+            for file in pending
+            if file.size < 0 and _EXPORT_REFUSED in reasons.get(file.path, "")
+        }
         blocked = {
+            path: "Google no lo quiso exportar; suele pasar con documentos muy grandes"
+            for path in refused & refused_before
+        } | {
             file.path: _BLOCKED[match[0]]
             for file in pending
             if (match := _BLOCKED_CODE.search(reasons.get(file.path, "")))
         }
-        if fatal or delay is None or len(blocked) == len(pending):
+        over_quota = {path for path, reason in reasons.items() if _OVER_QUOTA in reason}
+        reasons |= dict.fromkeys(
+            over_quota, "Google limitó sus descargas por unas horas; probá de nuevo mañana"
+        )
+        hopeless = blocked.keys() | over_quota
+        if fatal or delay is None or all(file.path in hopeless for file in pending):
             break
         sleep(delay)
 
@@ -129,7 +158,7 @@ def _attempt(
         if not wanted.intersection(file.path for file in _files(job)):
             continue
         check_disk()
-        run = _run(drive, job, root, log)
+        run = _run(drive, job, root, log, check_disk)
         for path, message in run.errors.items():
             errors[_error_path(job, path)] = message
         if run.exit_code == FATAL_EXIT_CODE:
@@ -143,10 +172,16 @@ def _files(job: TreeJob | FileJob) -> tuple[PlannedFile, ...]:
     return job.files if isinstance(job, TreeJob) else (job.file,)
 
 
-def _run(drive: Copier, job: TreeJob | FileJob, root: Path, log: Path) -> CopyRun:
+def _run(
+    drive: Copier,
+    job: TreeJob | FileJob,
+    root: Path,
+    log: Path,
+    check_disk: Callable[[], None],
+) -> CopyRun:
     if isinstance(job, TreeJob):
-        return drive.copy_tree(job.fs, root / job.dest, job.excludes, log)
-    return drive.copy_id(job.file.id, root / job.file.path, log)
+        return drive.copy_tree(job.fs, root / job.dest, job.excludes, log, watch=check_disk)
+    return drive.copy_id(job.file.id, root / job.file.path, log, watch=check_disk)
 
 
 def _error_path(job: TreeJob | FileJob, path: str) -> str:

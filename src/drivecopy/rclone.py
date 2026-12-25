@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -27,9 +27,12 @@ _LOCAL_ENCODING = (
 )
 _AUTH_FAILURE = re.compile(
     r"empty token found|invalid_grant|invalid_client|unauthorized_client|didn't find section"
-    r"|there's no refresh token"
+    r"|there's no refresh token|deleted_client|authError|Error 401"
 )
-_INTERRUPT_GRACE_SECONDS = 15
+# rclone logs these, leaves items out of the listing, and still exits with 0.
+_INCOMPLETE_LISTING = re.compile(r"Failed to get Drive exportFormats|search result INCOMPLETE")
+_WATCH_SECONDS = 5
+_EXIT_GRACE_SECONDS = 15
 
 
 @dataclass(frozen=True)
@@ -121,8 +124,19 @@ class Rclone:
             return []
         return self.ls(fs, recursive=True, hashes=hashes)
 
-    def copy_tree(self, src_fs: str, dst: Path, excludes: Sequence[str], log: Path) -> CopyRun:
-        """Copy what is missing or changed from a source to a folder of the disk."""
+    def copy_tree(
+        self,
+        src_fs: str,
+        dst: Path,
+        excludes: Sequence[str],
+        log: Path,
+        *,
+        watch: Callable[[], None] = lambda: None,
+    ) -> CopyRun:
+        """Copy what is missing or changed from a source to a folder of the disk.
+
+        `watch` is called every few seconds. If it raises, the copy is stopped.
+        """
         with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8") as filters:
             filters.writelines(f"{pattern}\n" for pattern in excludes)
             filters.flush()
@@ -131,20 +145,27 @@ class Rclone:
             args += ["--transfers", "8", "--checkers", "16"]
             if sys.stdout.isatty():
                 args.append("--progress")
-            return self._copy(args, log)
+            return self._copy(args, log, watch)
 
-    def copy_id(self, drive_id: str, dst_file: Path, log: Path) -> CopyRun:
+    def copy_id(
+        self,
+        drive_id: str,
+        dst_file: Path,
+        log: Path,
+        *,
+        watch: Callable[[], None] = lambda: None,
+    ) -> CopyRun:
         """Copy one Drive file, given by ID, to an exact path of the disk."""
         target = drive_id.partition("\t")[0]
         args = ["backend", "copyid", MY_DRIVE_FS, target, _local_fs(dst_file)]
-        return self._copy(args, log)
+        return self._copy(args, log, watch)
 
-    def _copy(self, args: list[str], log: Path) -> CopyRun:
+    def _copy(self, args: list[str], log: Path, watch: Callable[[], None]) -> CopyRun:
         start = log.stat().st_size if log.exists() else 0
         # Retries are drivecopy's job: it knows which failures are worth repeating.
-        args = [*args, "--retries", "1", "--drive-stop-on-download-limit"]
+        args = [*args, "--retries", "1"]
         args += ["--use-json-log", "--log-level", "INFO", "--log-file", str(log)]
-        exit_code = self._run_interactive(args)
+        exit_code = self._run_interactive(args, watch)
         errors = _read_errors(log, start)
         if any(_AUTH_FAILURE.search(message) for message in errors.values()):
             raise AuthError
@@ -158,24 +179,48 @@ class Rclone:
 
     def _output(self, args: list[str]) -> str:
         done = self._run(args)
-        if done.returncode == 0:
-            return done.stdout
         if _AUTH_FAILURE.search(done.stderr):
             raise AuthError
-        detail = done.stderr.strip().splitlines()[-1:] or ["sin detalle"]
-        raise DrivecopyError(f"rclone falló: {detail[0]}")
+        if _INCOMPLETE_LISTING.search(done.stderr):
+            raise DrivecopyError(
+                "Google devolvió un listado incompleto. Probá de nuevo en un rato."
+            )
+        if done.returncode == 0:
+            return done.stdout
+        raise DrivecopyError(_explain(done.stderr))
 
-    def _run_interactive(self, args: list[str]) -> int:
+    def _run_interactive(self, args: list[str], watch: Callable[[], None]) -> int:
         with subprocess.Popen(self._command(args)) as process:
             try:
-                return process.wait()
-            except KeyboardInterrupt:
-                # The terminal sends Ctrl+C to rclone too. Let it clean up its partial files.
-                try:
-                    process.wait(_INTERRUPT_GRACE_SECONDS)
-                except subprocess.TimeoutExpired:
+                while True:
+                    try:
+                        return process.wait(_WATCH_SECONDS)
+                    except subprocess.TimeoutExpired:
+                        watch()
+            except BaseException as error:
+                # The terminal already sends Ctrl+C to rclone, which then cleans up.
+                if not isinstance(error, KeyboardInterrupt):
                     process.terminate()
+                try:
+                    process.wait(_EXIT_GRACE_SECONDS)
+                except subprocess.TimeoutExpired:
+                    process.kill()
                 raise
+
+
+def _explain(stderr: str) -> str:
+    """Return the last problem rclone reported, which can span several lines."""
+    if "accessNotConfigured" in stderr:
+        link = re.search(r"https://console\S+", stderr)
+        where = link[0] if link else "https://console.cloud.google.com/"
+        return (
+            "La API de Google Drive no está habilitada en tu proyecto de Google Cloud. "
+            f"Tenés que habilitarla en {where} y probar de nuevo en unos minutos."
+        )
+    lines = stderr.strip().splitlines()
+    starts = [i for i, line in enumerate(lines) if re.search(r"CRITICAL|ERROR|NOTICE", line)]
+    detail = "\n".join(lines[starts[-1] :] if starts else lines[-1:])
+    return f"rclone falló: {detail or 'sin detalle'}"
 
 
 def _local_fs(path: Path) -> str:

@@ -105,6 +105,32 @@ def test_shortcut_cycle_across_jobs_ends():
     assert "circular" in skipped.reason
 
 
+def test_folder_and_its_shortcut_both_keep_their_contents():
+    """A recursive listing shows one of the two as empty."""
+    photos = folder("Fotos", "f", file("a", "1"), folder("Sub", "s", file("b", "2")))
+    album = folder("Álbum", "al", shortcut("Mis fotos", "sc", photos))
+    for nodes in ([album, photos], [photos, album]):
+        plan = plan_of(*nodes)
+        assert paths(plan) == [
+            "Mi unidad/Fotos/Sub/b",
+            "Mi unidad/Fotos/a",
+            "Mi unidad/Álbum/Mis fotos/Sub/b",
+            "Mi unidad/Álbum/Mis fotos/a",
+        ]
+        assert plan.renamed == []
+
+
+def test_shortcut_to_a_folder_above_the_job_is_circular():
+    """X is listed on its own, so rclone does not know that A is above it."""
+    a = folder("A", "a")
+    x = folder("X", "x", file("f", "1"), shortcut("Arriba", "s", a))
+    a.children += [x, folder("x", "x2", file("g", "2"))]
+    plan = plan_of(a)
+    assert sorted(planned.id for planned in plan.files) == ["1", "2"]
+    [skipped] = plan.skipped
+    assert "circular" in skipped.reason
+
+
 def test_two_targets():
     drive = FakeDrive([file("x", "1")], [file("y", "2")])
     plan = build_plan(

@@ -2,13 +2,18 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from drivecopy.names import collision_key
 from drivecopy.planning import PlannedFile
 from drivecopy.rclone import Entry
 
-# exFAT rounds modification times.
+# exFAT rounds modification times, and moves the ones out of its range to the nearest limit.
 _TIME_TOLERANCE_SECONDS = 2
+_EXFAT_RANGE = (
+    datetime(1980, 1, 1, tzinfo=UTC).timestamp(),
+    datetime(2107, 12, 31, 23, 59, 59, tzinfo=UTC).timestamp(),
+)
 
 
 @dataclass
@@ -37,10 +42,15 @@ def compare(
         elif file.size >= 0 and file.size != entry.size:
             result.different.append(file)
         elif not hashes:
-            late = abs((file.mod_time - entry.mod_time).total_seconds())
+            late = abs(_storable(file.mod_time) - _storable(entry.mod_time))
             (result.ok if late <= _TIME_TOLERANCE_SECONDS else result.different).append(file)
         elif file.md5 is None:
             result.existence_only.append(file)
         else:
             (result.ok if file.md5 == entry.md5 else result.different).append(file)
     return result
+
+
+def _storable(time: datetime) -> float:
+    earliest, latest = _EXFAT_RANGE
+    return min(max(time.timestamp(), earliest), latest)

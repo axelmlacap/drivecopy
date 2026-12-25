@@ -104,6 +104,38 @@ def test_blocked_files_are_not_retried(run):
     assert "malware" in reasons["4"]
 
 
+def test_documents_nobody_can_download_are_blocked(run):
+    drive = FakeDrive([doc("Nota", "1")])
+    drive.errors = {"1": ["failed to open: forbidden to download - check sharing permission"] * 9}
+    result = run(drive)
+    assert (run.waits, result.failed) == ([], {})
+    assert "dueño" in result.skipped[0].reason
+
+
+def test_document_google_refuses_twice_to_export_is_blocked(run):
+    refused = "googleapi: got HTTP response code 403 with body: <html>"
+    drive = FakeDrive([doc("Enorme", "1")])
+    drive.errors = {"1": [refused] * 9}
+    result = run(drive)
+    assert (run.waits, result.failed) == ([30], {})
+    assert "exportar" in result.skipped[0].reason
+
+
+def test_document_refused_once_is_downloaded(run):
+    drive = FakeDrive([doc("Nota", "1")])
+    drive.errors = {"1": ["googleapi: got HTTP response code 403 with body: <html>"]}
+    result = run(drive)
+    assert (result.downloaded, result.failed, result.skipped) == (1, {}, [])
+
+
+def test_quota_of_one_file_is_reported_without_waiting(run):
+    drive = FakeDrive([file("a", "1"), file("b", "2")])
+    drive.errors = {"1": ["googleapi: Error 403: quota exceeded, downloadQuotaExceeded"] * 9}
+    result = run(drive)
+    assert (run.waits, result.downloaded, result.skipped) == ([], 1, [])
+    assert "mañana" in result.failed["D/a"]
+
+
 def test_forms_are_in_the_result(run):
     result = run(FakeDrive([form("Encuesta", "1")]))
     assert [skipped.path for skipped in result.skipped] == ["D/Encuesta"]
@@ -118,10 +150,10 @@ def test_silent_loss_is_reported(run):
 
 def test_fatal_error_stops_retrying(run):
     drive = FakeDrive([file("a", "1")])
-    drive.errors = {"1": ["downloadQuotaExceeded"] * 9}
+    drive.errors = {"1": ["account suspended"] * 9}
     drive.exit_code = 7
     result = run(drive)
-    assert (run.waits, result.failed) == ([], {"D/a": "downloadQuotaExceeded"})
+    assert (run.waits, result.failed) == ([], {"D/a": "account suspended"})
 
 
 def test_disk_unplugged_before_copying_writes_nothing(run):
@@ -149,7 +181,7 @@ def test_disk_unplugged_while_copying_stops(run):
     run.check_disk, drive.on_copy = check, unplug
     with pytest.raises(DiskError):
         run(drive)
-    assert drive.copies == ["1"]
+    assert drive.copies == []
     assert run.waits == []
 
 

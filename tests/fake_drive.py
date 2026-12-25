@@ -2,6 +2,8 @@
 
 - Copying a folder ignores the second item with the same name, without failing.
 - Listing recursively merges the contents of folders with the same name.
+- Listing recursively shows the contents of a folder reachable by two paths (itself and a
+  shortcut) at one of them only. The other one looks empty. Copying is not affected.
 - Google documents get an export extension, unless every document is requested.
 """
 
@@ -75,7 +77,7 @@ class FakeDrive:
         self.on_copy = lambda: None
 
     def ls(self, fs, *, recursive=False, owners=False, hashes=False, all_docs=False) -> list[Entry]:
-        return list(self._walk(self._root(fs), "", recursive, all_docs, ()))
+        return list(self._walk(self._root(fs), "", recursive, all_docs, (), set()))
 
     def ls_local(self, path: Path, *, hashes: bool = False) -> list[Entry]:
         entries = []
@@ -95,15 +97,19 @@ class FakeDrive:
             )
         return entries
 
-    def copy_tree(self, src_fs: str, dst: Path, excludes: Sequence[str], log: Path) -> CopyRun:
+    def copy_tree(
+        self, src_fs: str, dst: Path, excludes: Sequence[str], log: Path, *, watch=lambda: None
+    ) -> CopyRun:
         self.on_copy()
+        watch()
         patterns = [_to_regex(pattern) for pattern in excludes]
         errors: dict[str, str] = {}
         self._copy_folder(self._root(src_fs), "", dst, patterns, errors)
         return self._run(errors)
 
-    def copy_id(self, drive_id: str, dst_file: Path, log: Path) -> CopyRun:
+    def copy_id(self, drive_id: str, dst_file: Path, log: Path, *, watch=lambda: None) -> CopyRun:
         self.on_copy()
+        watch()
         errors: dict[str, str] = {}
         self._write(self._find(drive_id), "", dst_file, errors)
         return self._run(errors)
@@ -132,7 +138,7 @@ class FakeDrive:
                 pending += node.children
         raise AssertionError(f"unknown ID {drive_id}")
 
-    def _walk(self, parent, prefix, recursive, all_docs, ancestors) -> Iterator[Entry]:
+    def _walk(self, parent, prefix, recursive, all_docs, ancestors, listed) -> Iterator[Entry]:
         ancestors = (*ancestors, parent.id.partition("\t")[0])
         for node in parent.children:
             target, _, link = node.id.partition("\t")
@@ -153,8 +159,9 @@ class FakeDrive:
                 md5=hashlib.md5(node.content).hexdigest() if regular else None,
                 owner=node.owner,
             )
-            if node.is_dir and recursive:
-                yield from self._walk(node, f"{prefix}{name}/", True, all_docs, ancestors)
+            if node.is_dir and recursive and target not in listed:
+                listed.add(target)
+                yield from self._walk(node, f"{prefix}{name}/", True, all_docs, ancestors, listed)
 
     def _copy_folder(self, parent, prefix, dst, patterns, errors, ancestors=()) -> None:
         ancestors = (*ancestors, parent.id.partition("\t")[0])

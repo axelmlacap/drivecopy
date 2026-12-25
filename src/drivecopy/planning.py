@@ -2,9 +2,12 @@
 
 rclone copies a folder by name, so of two items with the same name it copies the first and
 ignores the other. Those items are excluded from the folder copy and handled by Drive ID.
+
+The same goes for a folder that shows up at several paths, like one with a shortcut to it: a
+recursive listing can show its contents at only one of them, and the others as empty.
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -101,6 +104,8 @@ def _plan_tree(drive: Drive, plan: Plan, target: Target, ancestors: tuple[str, .
     downloadable = {entry.id for entry in entries}
     every_doc = drive.ls(target.fs, recursive=True, all_docs=True)
     siblings = _by_parent(entries)
+    folders = {(entry.path, entry.id) for entry in entries if entry.is_dir}
+    times_listed = Counter(_actual_id(drive_id) for _, drive_id in folders)
     unexportable = _by_parent(entry for entry in every_doc if entry.id not in downloadable)
 
     excludes: list[str] = []
@@ -120,15 +125,18 @@ def _plan_tree(drive: Drive, plan: Plan, target: Target, ancestors: tuple[str, .
                 excludes.append(pattern)
                 plan.skipped.append(Skipped(dest, entry.id, "es un acceso directo roto"))
             elif entry.is_dir:
-                chain = (*ancestors, _actual_id(entry.id))
-                if not collides:
+                actual_id = _actual_id(entry.id)
+                chain = (*ancestors, actual_id)
+                if actual_id in ancestors:
+                    excludes.append(f"{pattern}/**")
+                    plan.skipped.append(Skipped(dest, entry.id, "es un acceso directo circular"))
+                    continue
+                if not collides and times_listed[actual_id] == 1:
                     visit(entry.path, chain)
                     continue
                 excludes.append(f"{pattern}/**")
-                if chain[-1] in ancestors:
-                    plan.skipped.append(Skipped(dest, entry.id, "es un acceso directo circular"))
-                    continue
-                plan.renamed.append(dest)
+                if collides:
+                    plan.renamed.append(dest)
                 _plan_tree(drive, plan, Target(folder_fs(entry.id), dest, entry.id), chain)
             else:
                 planned = PlannedFile(dest, entry.id, entry.size, entry.mod_time, entry.md5)

@@ -1,8 +1,9 @@
+import time
 from pathlib import Path
 
 import pytest
 
-from drivecopy.errors import AuthError, DrivecopyError
+from drivecopy.errors import AuthError, DiskError, DrivecopyError
 from drivecopy.names import glob_escape
 from drivecopy.rclone import Rclone, folder_fs
 
@@ -122,6 +123,76 @@ def test_expired_token_asks_for_setup(tmp_path):
     )
     with pytest.raises(AuthError, match="drivecopy setup"):
         expired.ls("gdrive:")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "googleapi: Error 401: Request had invalid authentication credentials., authError",
+        "couldn't fetch token: deleted_client: The OAuth client was deleted.",
+    ],
+)
+def test_revoked_access_asks_for_setup(tmp_path, message):
+    (tmp_path / "message").write_text(message)
+    revoked = script(tmp_path, f"cat {tmp_path}/message >&2; exit 1")
+    with pytest.raises(AuthError, match="drivecopy setup"):
+        revoked.ls("gdrive:")
+
+
+def test_disabled_api_says_how_to_enable_it(tmp_path):
+    (tmp_path / "message").write_text(
+        "2026/12/25 16:00:00 CRITICAL: Failed to lsjson: googleapi: Error 403: "
+        "Google Drive API has not been used in project 12 before or it is disabled. "
+        "Enable it by visiting "
+        "https://console.developers.google.com/apis/api/drive.googleapis.com/overview?project=12 "
+        "then retry.\nDetails:\n[\n  {}\n]\n, accessNotConfigured\n"
+    )
+    disabled = script(tmp_path, f"cat {tmp_path}/message >&2; exit 1")
+    with pytest.raises(DrivecopyError, match=r"habilit.*overview\?project=12"):
+        disabled.ls("gdrive:")
+
+
+def test_error_of_several_lines_keeps_the_explanation(tmp_path):
+    (tmp_path / "message").write_text(
+        "2026/12/25 NOTICE: otra cosa\n2026/12/25 CRITICAL: lo importante\nDetails:\n[]\n"
+    )
+    broken = script(tmp_path, f"cat {tmp_path}/message >&2; exit 1")
+    with pytest.raises(DrivecopyError, match="lo importante") as raised:
+        broken.ls("gdrive:")
+    assert "otra cosa" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "ERROR : Google drive root '': Failed to get Drive exportFormats and importFormats: x",
+        "ERROR : Google drive root '': search result INCOMPLETE",
+    ],
+)
+def test_incomplete_listing_is_an_error_even_if_rclone_succeeds(tmp_path, message):
+    (tmp_path / "message").write_text(message)
+    partial = script(tmp_path, f"cat {tmp_path}/message >&2; echo '[]'")
+    with pytest.raises(DrivecopyError, match="incompleto"):
+        partial.ls("gdrive:")
+
+
+def test_copy_stops_when_the_disk_is_gone(tmp_path, log, monkeypatch):
+    monkeypatch.setattr("drivecopy.rclone._WATCH_SECONDS", 0.05)
+    endless = script(tmp_path, "exec sleep 30")
+
+    def watch():
+        raise DiskError("se desconectó")
+
+    started = time.monotonic()
+    with pytest.raises(DiskError):
+        endless.copy_tree("gdrive:", tmp_path / "dst", [], log, watch=watch)
+    assert time.monotonic() - started < 5
+
+
+def test_one_file_over_quota_does_not_stop_the_rest(tmp_path, log):
+    recorder = script(tmp_path, f'echo "$@" > {tmp_path}/args')
+    recorder.copy_tree("gdrive:", tmp_path / "dst", [], log)
+    assert "stop-on-download-limit" not in (tmp_path / "args").read_text()
 
 
 def test_token_expiring_while_copying_asks_for_setup(tmp_path, log):

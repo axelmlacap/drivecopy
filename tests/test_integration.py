@@ -3,11 +3,19 @@
 import os
 import subprocess
 import time
+from dataclasses import replace
 
 from drivecopy.compare import compare
 from drivecopy.planning import Target, build_plan
-from drivecopy.rclone import _local_fs
+from drivecopy.rclone import Rclone, _local_fs
 from drivecopy.transfer import download
+
+
+class LocalSource(Rclone):
+    """Gives local files the unique IDs that Drive files have."""
+
+    def ls(self, fs, **options):
+        return [replace(entry, id=entry.path) for entry in super().ls(fs, **options)]
 
 
 def test_resumes_after_being_killed(rclone, tmp_path):
@@ -24,6 +32,7 @@ def test_resumes_after_being_killed(rclone, tmp_path):
         process.kill()
     assert not (root / "D" / "grande.bin").exists()
 
+    rclone = LocalSource(rclone.binary, rclone.config)
     plan = build_plan(rclone, [Target(str(src), "D")])
     result = download(rclone, plan, root, log, check_disk=lambda: None)
 

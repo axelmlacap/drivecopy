@@ -1,4 +1,5 @@
-from datetime import timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fake_drive import WHEN
@@ -33,6 +34,18 @@ def on_disk(path="A/x", size=3, md5=None, late=0.0, is_dir=False):
 def test_compare_by_size_and_time(file, local, bucket):
     result = compare([file], local)
     assert {name for name in ("ok", "missing", "different") if getattr(result, name)} == {bucket}
+
+
+@pytest.mark.parametrize(
+    ("in_drive", "stored"),
+    [
+        (datetime(1970, 1, 1, tzinfo=UTC), datetime(1980, 1, 1, tzinfo=UTC)),
+        (datetime(2150, 1, 1, tzinfo=UTC), datetime(2107, 12, 31, 23, 59, 59, tzinfo=UTC)),
+    ],
+)
+def test_dates_exfat_cannot_store(in_drive, stored):
+    file = replace(planned(), mod_time=in_drive)
+    assert compare([file], [replace(on_disk(), mod_time=stored)]).ok == [file]
 
 
 @pytest.mark.parametrize(
