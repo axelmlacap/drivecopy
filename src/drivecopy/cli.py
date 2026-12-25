@@ -14,13 +14,14 @@ from typing import Annotated
 import typer
 
 from drivecopy.compare import compare
-from drivecopy.config import Config, load_config
-from drivecopy.disk import Disk, find_disk, free_and_cluster, space_needed
+from drivecopy.config import Config, load_config, save_disk
+from drivecopy.disk import Disk, external_disks, find_disk, free_and_cluster, space_needed
 from drivecopy.errors import AuthError, DiskError, DrivecopyError, SelectionError, UsageError
 from drivecopy.names import collision_key
 from drivecopy.planning import Plan, PlannedFile, Skipped, Target, build_plan
 from drivecopy.rclone import MIN_VERSION, Entry, Rclone, find_rclone, folder_fs
 from drivecopy.selection import Candidate, Chooser, Origin, Selection, resolve, targets
+from drivecopy.setup import authorize, ensure_rclone, read_credentials, write_rclone_config
 from drivecopy.transfer import BlockedStore, Result, download
 
 EXIT_FAILED = 1
@@ -71,6 +72,30 @@ def _command[**P](function: Callable[P, None]) -> Callable[P, None]:
             raise typer.Exit(EXIT_INTERRUPTED) from None
 
     return wrapper
+
+
+@app.command("setup")
+@_command
+def setup_command() -> None:
+    """Instala rclone, autoriza tu cuenta de Google y elige el disco."""
+    rclone_config = _config_dir() / "rclone.conf"
+    binary = ensure_rclone(_confirm)
+    if not (read_credentials(rclone_config) and _confirm("¿Uso el client ID ya guardado?")):
+        typer.echo("El README explica cómo crear el client ID en Google Cloud.")
+        client_id = typer.prompt("Client ID").strip()
+        client_secret = typer.prompt("Client secret (no se muestra)", hide_input=True).strip()
+        write_rclone_config(rclone_config, client_id, client_secret)
+
+    typer.echo("Se abre el navegador. Elegí tu cuenta y aceptá el acceso de solo lectura.")
+    typer.echo("Google va a avisar que la app no está verificada: es la tuya, podés continuar.")
+    authorize(binary, rclone_config)
+    entries = _open_drive().ls(Origin.MY_DRIVE.fs)
+    typer.secho(f"Cuenta autorizada: veo {len(entries)} elementos en Mi unidad.", fg="green")
+
+    disk = _pick_disk(external_disks())
+    save_disk(_config_dir() / "config.toml", disk.uuid)
+    typer.secho(f"Disco elegido: {disk.label} ({disk.mountpoint}).", fg="green")
+    typer.echo("Listo. Con `drivecopy ls` ves tus carpetas.")
 
 
 @app.command("ls")
@@ -229,6 +254,28 @@ def _open_drive() -> Rclone:
     if drive.version() < MIN_VERSION:
         raise DrivecopyError("La versión de rclone es vieja. Corré `drivecopy setup`.")
     return drive
+
+
+def _confirm(question: str) -> bool:
+    while True:
+        answer = typer.prompt(f"{question} [S/n]", default="s", show_default=False)
+        if (key := answer.strip().lower()) in {"s", "si", "sí", "n", "no"}:
+            return key.startswith("s")
+
+
+def _pick_disk(disks: list[Disk]) -> Disk:
+    if not disks:
+        raise DiskError(
+            "No encuentro un disco externo montado. Conectalo y corré `drivecopy setup` de nuevo; "
+            "la autorización ya quedó guardada."
+        )
+    typer.echo("Discos externos:")
+    for number, disk in enumerate(disks, 1):
+        typer.echo(f"  {number}) {disk.label or disk.uuid}  ({disk.fstype}, {disk.mountpoint})")
+    while True:
+        answer = typer.prompt("¿En cuál guardo la copia?", default="1").strip()
+        if answer.isdecimal() and 1 <= int(answer) <= len(disks):
+            return disks[int(answer) - 1]
 
 
 def _interactive() -> bool:

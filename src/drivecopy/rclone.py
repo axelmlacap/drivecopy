@@ -65,8 +65,11 @@ def folder_fs(drive_id: str) -> str:
 
 
 def find_rclone() -> Path | None:
-    """Return the installed rclone, also when ~/.local/bin is not in PATH."""
-    found = shutil.which("rclone") or shutil.which("rclone", path=Path.home() / ".local/bin")
+    """Return the installed rclone, preferring this user's over the system's."""
+    own = Path.home() / ".local/bin/rclone"
+    if own.exists():
+        return own
+    found = shutil.which("rclone")
     return Path(found) if found else None
 
 
