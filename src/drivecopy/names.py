@@ -37,5 +37,10 @@ def local_names(items: Sequence[tuple[str, str, bool]]) -> list[str]:
 
 
 def glob_escape(path: str) -> str:
-    """Escape a path so an rclone filter matches it literally."""
-    return re.sub(r"([\\*?\[\]{}])", r"\\\1", path)
+    """Escape a path so an rclone filter file matches it literally.
+
+    Filter files are read by line and trimmed, so control characters and a trailing space
+    become `?`, which matches any single character.
+    """
+    escaped = re.sub(r"([\\*?\[\]{}])", r"\\\1", path)
+    return re.sub(r"[\x00-\x1f\x7f]|\s$", "?", escaped)

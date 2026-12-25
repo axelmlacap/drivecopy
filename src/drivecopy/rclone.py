@@ -1,0 +1,201 @@
+"""The only place that builds rclone commands and reads their output."""
+
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from drivecopy.errors import AuthError, DrivecopyError
+
+REMOTE = "gdrive"
+MY_DRIVE_FS = f"{REMOTE}:"
+SHARED_FS = f"{REMOTE},shared_with_me=true:"
+
+FATAL_EXIT_CODE = 7
+
+# The characters rclone replaces on Windows. exFAT rejects the same ones.
+_LOCAL_ENCODING = (
+    "Slash,LtGt,DoubleQuote,Colon,Question,Asterisk,Pipe,BackSlash,Ctl,"
+    "RightSpace,RightPeriod,InvalidUtf8,Dot"
+)
+_AUTH_FAILURE = re.compile(
+    r"empty token found|invalid_grant|invalid_client|unauthorized_client|didn't find section"
+    r"|there's no refresh token"
+)
+_INTERRUPT_GRACE_SECONDS = 15
+
+
+@dataclass(frozen=True)
+class Entry:
+    """A file or folder as listed by rclone. An unknown size is -1."""
+
+    path: str
+    name: str
+    id: str
+    is_dir: bool
+    size: int
+    mod_time: datetime
+    mime: str = ""
+    md5: str | None = None
+    owner: str | None = None
+
+
+@dataclass(frozen=True)
+class CopyRun:
+    """Outcome of one rclone copy.
+
+    `errors` maps each failed path, relative to the source, to its last error. Errors that do
+    not belong to a file are under the empty path.
+    """
+
+    exit_code: int
+    errors: dict[str, str]
+
+
+def folder_fs(drive_id: str) -> str:
+    """Return the rclone source for a Drive folder, following shortcuts to their target."""
+    return f"{REMOTE},root_folder_id={drive_id.partition('\t')[0]}:"
+
+
+class Rclone:
+    """Runs rclone with drivecopy's own configuration file."""
+
+    def __init__(self, binary: Path, config: Path) -> None:
+        self.binary = binary
+        self.config = config
+
+    def version(self) -> tuple[int, ...]:
+        """Return the rclone version as numbers."""
+        match = re.search(r"rclone v(\d+)\.(\d+)\.(\d+)", self._output(["version"]))
+        if match is None:
+            raise DrivecopyError(f"No pude leer la versión de {self.binary}.")
+        return tuple(int(part) for part in match.groups())
+
+    def ls(
+        self,
+        fs: str,
+        *,
+        recursive: bool = False,
+        owners: bool = False,
+        hashes: bool = False,
+        all_docs: bool = False,
+    ) -> list[Entry]:
+        """List a source.
+
+        With `all_docs`, Google documents that cannot be exported are included, and every
+        Google document is listed without its export extension.
+        """
+        args = ["lsjson", fs, "--checkers", "16"]
+        if recursive:
+            args.append("--recursive")
+        if owners:
+            args.append("--metadata")
+        if hashes:
+            args += ["--hash", "--hash-type", "md5"]
+        if all_docs:
+            args.append("--drive-show-all-gdocs")
+        return [_entry(item) for item in json.loads(self._output(args))]
+
+    def list_local(self, path: Path, *, hashes: bool = False) -> list[Entry]:
+        """List a folder of the disk with the names its files have in Drive."""
+        fs = _local_fs(path)
+        # The encoded folder name is only known to rclone, so its exit code tells if it exists.
+        probe = self._run(["lsjson", fs, "--max-depth", "1"])
+        if probe.returncode == 3:
+            return []
+        return self.ls(fs, recursive=True, hashes=hashes)
+
+    def copy_tree(self, src_fs: str, dst: Path, excludes: Sequence[str], log: Path) -> CopyRun:
+        """Copy what is missing or changed from a source to a folder of the disk."""
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8") as filters:
+            filters.writelines(f"{pattern}\n" for pattern in excludes)
+            filters.flush()
+            args = ["copy", src_fs, _local_fs(dst), "--exclude-from", filters.name]
+            args += ["--create-empty-src-dirs", "--modify-window", "2s"]
+            args += ["--transfers", "8", "--checkers", "16"]
+            if sys.stdout.isatty():
+                args.append("--progress")
+            return self._copy(args, log)
+
+    def copy_id(self, drive_id: str, dst_file: Path, log: Path) -> CopyRun:
+        """Copy one Drive file, given by ID, to an exact path of the disk."""
+        target = drive_id.partition("\t")[0]
+        args = ["backend", "copyid", MY_DRIVE_FS, target, _local_fs(dst_file)]
+        return self._copy(args, log)
+
+    def _copy(self, args: list[str], log: Path) -> CopyRun:
+        start = log.stat().st_size if log.exists() else 0
+        # Retries are drivecopy's job: it knows which failures are worth repeating.
+        args = [*args, "--retries", "1", "--drive-stop-on-download-limit"]
+        args += ["--use-json-log", "--log-level", "INFO", "--log-file", str(log)]
+        exit_code = self._run_interactive(args)
+        errors = _read_errors(log, start)
+        if any(_AUTH_FAILURE.search(message) for message in errors.values()):
+            raise AuthError
+        return CopyRun(exit_code, errors)
+
+    def _command(self, args: list[str]) -> list[str]:
+        return [str(self.binary), *args, "--config", str(self.config)]
+
+    def _run(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(self._command(args), capture_output=True, text=True, check=False)
+
+    def _output(self, args: list[str]) -> str:
+        done = self._run(args)
+        if done.returncode == 0:
+            return done.stdout
+        if _AUTH_FAILURE.search(done.stderr):
+            raise AuthError
+        detail = done.stderr.strip().splitlines()[-1:] or ["sin detalle"]
+        raise DrivecopyError(f"rclone falló: {detail[0]}")
+
+    def _run_interactive(self, args: list[str]) -> int:
+        with subprocess.Popen(self._command(args)) as process:
+            try:
+                return process.wait()
+            except KeyboardInterrupt:
+                # The terminal sends Ctrl+C to rclone too. Let it clean up its partial files.
+                try:
+                    process.wait(_INTERRUPT_GRACE_SECONDS)
+                except subprocess.TimeoutExpired:
+                    process.terminate()
+                raise
+
+
+def _local_fs(path: Path) -> str:
+    return f":local,encoding='{_LOCAL_ENCODING}',case_insensitive=true:{path}"
+
+
+def _entry(item: dict) -> Entry:
+    return Entry(
+        path=item["Path"],
+        name=item["Name"],
+        id=item.get("ID", ""),
+        is_dir=item["IsDir"],
+        size=item["Size"],
+        mod_time=datetime.fromisoformat(item["ModTime"]),
+        mime=item.get("MimeType", ""),
+        md5=item.get("Hashes", {}).get("md5"),
+        owner=item.get("Metadata", {}).get("owner"),
+    )
+
+
+def _read_errors(log: Path, start: int) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    if not log.exists():
+        return errors
+    with log.open("rb") as file:
+        file.seek(start)
+        for line in file:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if record.get("level") in {"error", "critical", "fatal"}:
+                errors[record.get("object", "")] = record.get("msg", "")
+    return errors

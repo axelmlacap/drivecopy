@@ -21,6 +21,7 @@ packages = ["src/drivecopy"]
 
 [tool.ruff]
 line-length = 100
+extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = ["B", "E", "F", "I", "PTH", "RUF", "SIM", "UP"]

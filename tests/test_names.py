@@ -24,3 +24,7 @@ def test_unicode_forms_collide():
 
 def test_glob_escape():
     assert glob_escape("b[1]{x}*?\\") == r"b\[1\]\{x\}\*\?" + "\\\\"
+
+
+def test_glob_escape_survives_filter_files():
+    assert glob_escape("a\nb ") == "a?b?"
