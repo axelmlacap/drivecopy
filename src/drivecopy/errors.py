@@ -21,3 +21,7 @@ class DiskError(DrivecopyError):
 
 class SelectionError(DrivecopyError):
     """The requested folder or profile does not exist."""
+
+
+class UsageError(DrivecopyError):
+    """The options of a command do not make sense together."""

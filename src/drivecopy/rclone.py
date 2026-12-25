@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ REMOTE = "gdrive"
 MY_DRIVE_FS = f"{REMOTE}:"
 SHARED_FS = f"{REMOTE},shared_with_me=true:"
 
+MIN_VERSION = (1, 76, 0)
 FATAL_EXIT_CODE = 7
 
 # The characters rclone replaces on Windows. exFAT rejects the same ones.
@@ -60,6 +62,12 @@ class CopyRun:
 def folder_fs(drive_id: str) -> str:
     """Return the rclone source for a Drive folder, following shortcuts to their target."""
     return f"{REMOTE},root_folder_id={drive_id.partition('\t')[0]}:"
+
+
+def find_rclone() -> Path | None:
+    """Return the installed rclone, also when ~/.local/bin is not in PATH."""
+    found = shutil.which("rclone") or shutil.which("rclone", path=Path.home() / ".local/bin")
+    return Path(found) if found else None
 
 
 class Rclone:

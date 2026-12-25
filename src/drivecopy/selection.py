@@ -74,14 +74,23 @@ def resolve(drive: Drive, origin: Origin, path: str) -> list[Candidate]:
     return found
 
 
-def targets(drive: Drive, selection: Selection, choose: Chooser) -> list[Target]:
-    """Resolve a selection, asking `choose` about paths that match several folders."""
+def targets(
+    drive: Drive, selection: Selection, choose: Chooser, *, drive_id: str | None = None
+) -> list[Target]:
+    """Resolve a selection, asking `choose` about paths that match several folders.
+
+    With `drive_id`, only the folder with that ID is accepted.
+    """
     found: dict[str, Target] = {}
     for origin, paths in ((Origin.MY_DRIVE, selection.my_drive), (Origin.SHARED, selection.shared)):
         if paths == ():
             found[origin.label] = Target(origin.fs, origin.label)
         for path in paths or ():
             candidates = resolve(drive, origin, path)
+            if drive_id is not None:
+                candidates = [found for found in candidates if _has_id(found, drive_id)]
+                if not candidates:
+                    raise SelectionError(f"Ninguna carpeta «{path}» tiene el ID {drive_id}.")
             if len(candidates) > 1:
                 candidates = choose(origin, path, candidates)
             for candidate in candidates:
@@ -99,6 +108,10 @@ def _children(drive: Drive, origin: Origin, parent: Candidate) -> list[tuple[Ent
     entries = drive.ls(folder_fs(parent.id) if parent.id else origin.fs, owners=True)
     names = local_names([(entry.name, entry.id, entry.is_dir) for entry in entries])
     return list(zip(entries, names, strict=True))
+
+
+def _has_id(candidate: Candidate, drive_id: str) -> bool:
+    return drive_id in candidate.id.split("\t")
 
 
 def _same_name(left: str, right: str) -> bool:
