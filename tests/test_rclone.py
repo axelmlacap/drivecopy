@@ -42,7 +42,7 @@ def test_copy_encodes_names_exfat_rejects(rclone, src, dst, log):
     assert rclone.copy_tree(str(src), dst / "D: 1", [], log).exit_code == 0
 
     assert (dst / "D： 1" / "x： y" / "¿que？ ＂si＂.txt").read_text() == "hi"
-    paths = [entry.path for entry in rclone.list_local(dst)]
+    paths = [entry.path for entry in rclone.ls_local(dst)]
     assert 'D: 1/x: y/¿que? "si".txt' in paths
 
 
@@ -55,7 +55,7 @@ def test_list_reads_size_time_and_hash(rclone, src):
 
 
 def test_missing_local_folder_is_empty(rclone, tmp_path):
-    assert rclone.list_local(tmp_path / "nope") == []
+    assert rclone.ls_local(tmp_path / "nope") == []
 
 
 def test_copy_resumes_only_missing_files(rclone, src, dst, log):

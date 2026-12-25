@@ -101,7 +101,7 @@ class Rclone:
             args.append("--drive-show-all-gdocs")
         return [_entry(item) for item in json.loads(self._output(args))]
 
-    def list_local(self, path: Path, *, hashes: bool = False) -> list[Entry]:
+    def ls_local(self, path: Path, *, hashes: bool = False) -> list[Entry]:
         """List a folder of the disk with the names its files have in Drive."""
         fs = _local_fs(path)
         # The encoded folder name is only known to rclone, so its exit code tells if it exists.
